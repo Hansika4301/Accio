@@ -1,0 +1,88 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Krikbuzz Live</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:wght@600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f3f5f9;--row:#fff;--ink:#0d1b33;--mute:#5b677d;--line:#d9dee8;--board:#0d2557;--four:#1463d6;--six:#7a2cc4;--out:#c4232f;--gold:#ffc21c}
+@media(prefers-color-scheme:dark){:root{--bg:#08101f;--row:#101a2e;--ink:#eef2fa;--mute:#9aa7bf;--line:#223150}}
+*{box-sizing:border-box}body{margin:0 auto;max-width:640px;background:var(--bg);color:var(--ink);font:16px/1.4 Barlow,system-ui,sans-serif}
+header{background:var(--board);color:#fff;padding:12px 16px;position:sticky;top:0;border-bottom:4px solid var(--gold)}
+h1,h2,#score,.chip,nav button{font-family:'Barlow Condensed',sans-serif}h1{font-size:1rem;margin:0}h2{font-size:1.25rem;margin:16px 0 4px}
+#score{font-size:4rem;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+#over{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;min-height:32px}.chip{min-width:32px;padding:0 6px;height:32px;border-radius:16px;background:#fff;color:#0d1b33;display:grid;place-items:center;font-weight:800}
+.f{background:var(--four);color:#fff}.s{background:var(--six);color:#fff}.W{background:var(--out);color:#fff}
+nav{display:flex;background:var(--row);border-bottom:1px solid var(--line)}nav button{flex:1;background:none;color:var(--mute);border:0;border-bottom:3px solid transparent;font-size:1.05rem}
+nav [aria-selected=true]{color:var(--ink);border-color:var(--gold)}
+main{padding:0 12px 60px}ul{list-style:none;padding:0;margin:0}li{display:flex;gap:10px;align-items:center;padding:9px 4px;border-bottom:1px solid var(--line)}li b{margin-left:auto}
+input,select,button{font:inherit;padding:10px;border:1px solid var(--line);border-radius:4px;background:var(--row);color:var(--ink);max-width:100%}button{cursor:pointer;font-weight:600}
+form{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}form input{flex:1}svg{width:100%;background:var(--row)}:focus-visible{outline:3px solid var(--gold)}
+#msg{position:fixed;bottom:0;left:0;right:0;margin:0;padding:12px;background:var(--out);color:#fff}[hidden]{display:none!important}
+</style>
+<header><h1>India v Australia</h1><div id="score" aria-live="polite">–</div><div id="meta" role="status">Loading the match…</div><div id="over" aria-label="This over"></div></header>
+<nav role="tablist"></nav>
+<main>
+<div data-tab="Live"><ul id="sum"></ul><ul id="feed"></ul></div>
+<div data-tab="Scorecard"><h2>Batting (runs, balls)</h2><ul id="bat"></ul><h2>Bowling (wickets, runs)</h2><ul id="bowl"></ul></div>
+<div data-tab="Stats"><h2>Runs in each over</h2><svg id="chart" viewBox="0 0 200 80" role="img"></svg><p id="best"></p></div>
+<div data-tab="Predict"><h2 id="next">Next over</h2><form id="predict"><select name="bucket" aria-label="Runs"><option>0-5</option><option>6-10</option><option>11+</option></select><button>Lock it in</button></form><h2>Leaderboard</h2><ul id="board"><li>No predictions yet. Make the first one.</li></ul></div>
+<div data-tab="Chat"><ul id="chat"></ul><form id="say"><input name="text" required maxlength="300" placeholder="Your message" aria-label="Message"><button>Send</button></form></div>
+<div data-tab="Ask"><form id="ask"><input id="q" name="question" required placeholder="Who is the top scorer?" aria-label="Question"><button>Ask</button><button type="button" id="mic">Speak</button></form><p id="answer" aria-live="polite"></p></div>
+<div id="authbox"><h2>Sign in to predict, chat and ask</h2><form id="auth"><input name="name" placeholder="Name (new fans)" aria-label="Name"><input name="email" type="email" required placeholder="Email" aria-label="Email"><input name="password" type="password" required minlength="6" placeholder="Password" aria-label="Password"><button value="login">Log in</button><button value="signup">Sign up</button></form></div>
+<p><button id="bell">Alert me on wickets</button></p>
+</main><p id="msg" role="alert" hidden></p>
+<script>
+const $=id=>document.getElementById(id), API='/api/matches/demo', NS='http://www.w3.org/2000/svg';
+let token=localStorage.getItem('t'), seq=0, balls=[], next, live=false;
+const el=(tag,text,cls)=>Object.assign(document.createElement(tag),{textContent:text??'',className:cls||''});
+const row=(a,b)=>{const l=el('li',a);if(b!=null)l.append(el('b',b));return l};
+const say=m=>{$('msg').textContent=m;$('msg').hidden=false;clearTimeout(say.x);say.x=setTimeout(()=>$('msg').hidden=true,3500)};
+for(const p of document.querySelectorAll('[data-tab]')){const b=el('button',p.dataset.tab);b.role='tab';b.onclick=()=>tab(p.dataset.tab);document.querySelector('nav').append(b)}
+function tab(n){for(const p of document.querySelectorAll('[data-tab]'))p.hidden=p.dataset.tab!==n;for(const b of document.querySelectorAll('nav button'))b.ariaSelected=b.textContent===n}
+const chip=b=>el('span',b.wicket?'W':b.extra?'wd':b.runs,'chip '+(b.wicket?'W':b.runs===6?'s':b.runs===4?'f':''));
+function render(){
+  const last=balls.at(-1); if(!last)return;
+  const inn=last.innings, bat={}, bowl={}, overs={}; let r=0,w=0,l=0;
+  for(const b of balls){r+=b.runs;w+=b.wicket;l+=b.legal;overs[b.over]=(overs[b.over]||0)+b.runs;
+    const a=bat[b.batter]??={r:0,n:0,o:false}; if(!b.extra){a.r+=b.runs;a.n++} if(b.wicket)a.o=true;
+    const c=bowl[b.bowler]??={w:0,r:0}; c.w+=b.wicket;c.r+=b.runs}
+  $('score').textContent=`${inn%2?'IND':'AUS'} ${r}/${w}`;
+  $('meta').textContent=`Overs ${Math.floor(l/6)}.${l%6} · Run rate ${l?(r*6/l).toFixed(2):'0.00'}${live?'':' · offline, showing saved score'}`;
+  $('over').replaceChildren(...balls.filter(b=>b.over===last.over).map(chip));
+  $('feed').replaceChildren(...balls.slice(-60).reverse().map(b=>{const li=el('li');li.append(chip(b),el('span',`${b.over}.${b.ball}  ${b.commentary||b.bowler+' to '+b.batter}`));return li}));
+  $('bat').replaceChildren(...Object.entries(bat).map(([n,a])=>row(n+(a.o?' (out)':''),`${a.r} (${a.n})`)));
+  $('bowl').replaceChildren(...Object.entries(bowl).map(([n,c])=>row(n,`${c.w}/${c.r}`)));
+  const v=Object.values(overs), max=Math.max(6,...v);
+  $('chart').replaceChildren(...v.map((x,i)=>{const e=document.createElementNS(NS,'rect'), h=x/max*76;for(const [k,y] of Object.entries({x:i*10+1,y:80-h,width:8,height:h,fill:'var(--four)'}))e.setAttribute(k,y);return e}));
+  $('chart').ariaLabel='Runs per over: '+v.join(', ');
+  $('best').textContent=`Highest over so far: ${Math.max(...v)} runs.`;
+  next=l>=120||w>=10||last.over>=20?{innings:inn+1,over:1}:{innings:inn,over:last.over+1};
+  $('next').textContent=`Innings ${next.innings}, over ${next.over}`;
+  localStorage.setItem('balls',JSON.stringify(balls));
+}
+let queued; const draw=()=>{if(!queued)queued=setTimeout(()=>{queued=0;render()},50)};
+function connect(){
+  const ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws?matchId=demo&since=${seq}`);
+  ws.onopen=()=>{live=true;$('chat').replaceChildren()};
+  ws.onmessage=e=>{const m=JSON.parse(e.data);
+    if(m.type==='ball'&&m.seq>seq){seq=m.seq;if(m.innings!==balls.at(-1)?.innings)balls=[];balls.push(m);draw();
+      if(m.wicket&&document.hidden&&window.Notification?.permission==='granted')new Notification(`Wicket! ${m.batter} is out`)}
+    else if(m.type==='commentary'){const b=balls.find(x=>x.seq===m.seq);if(b){b.commentary=m.text;draw()}}
+    else if(m.type==='chat'){$('chat').append(row(m.name+': '+m.text));while($('chat').children.length>100)$('chat').firstChild.remove()}
+    else if(m.type==='summary')$('sum').replaceChildren(row(`Innings ${m.innings} highlights`),...m.lines.map(x=>row(x)));
+    else if(m.type==='leaderboard')board()};
+  ws.onclose=()=>{live=false;$('meta').textContent='Offline. Reconnecting…';setTimeout(connect,1500)};
+}
+async function api(url,body){const r=await fetch(url,body&&{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)});
+  const d=await r.json();if(!r.ok){if(r.status===401){token=null;$('authbox').hidden=false}throw Error(d.error)}return d}
+async function board(){try{const {leaderboard:l}=await api(API+'/leaderboard');if(l.length)$('board').replaceChildren(...l.map((u,i)=>row(`${i+1}. ${u.name}`,u.points)))}catch{}}
+const form=(id,fn)=>$(id).onsubmit=async e=>{e.preventDefault();try{await fn(Object.fromEntries(new FormData(e.target)),e)}catch(x){say(x.message)}};
+form('auth',async(d,e)=>{const r=await api('/api/auth/'+e.submitter.value,d);token=r.token;localStorage.setItem('t',token);$('authbox').hidden=true;say('Welcome, '+r.user.name)});
+form('predict',async d=>{await api(API+'/predictions',{...next,bucket:d.bucket});say('Prediction locked in');board()});
+form('say',async(d,e)=>{await api(API+'/chat',d);e.target.reset()});
+form('ask',async d=>{$('answer').textContent='Checking the scorecard…';$('answer').textContent=(await api(API+'/ask',d)).answer});
+$('mic').onclick=()=>{const S=window.SpeechRecognition||window.webkitSpeechRecognition;if(!S)return say('Voice is not supported in this browser');
+  const s=new S();s.lang='en-IN';s.onresult=e=>{$('q').value=e.results[0][0].transcript;$('ask').requestSubmit()};s.onerror=()=>say('Could not hear you');s.start()};
+$('bell').onclick=async()=>say(window.Notification&&await Notification.requestPermission()==='granted'?'Wicket alerts on while this page is open':'Alerts are not available');
+$('authbox').hidden=!!token;tab('Live');
+try{balls=JSON.parse(localStorage.getItem('balls'))||[]}catch{}render();
+navigator.serviceWorker?.register('/sw.js');
+api('/api/matches').then(d=>{seq=Math.max(0,d.matches[0].inningsStartSeq-1);balls=[]}).catch(()=>{seq=balls.at(-1)?.seq||0}).finally(connect);board();
+</script></html>
